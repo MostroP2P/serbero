@@ -343,9 +343,13 @@ the uncalibrated defaults of [judgments.md §3](judgments.md#3-from-answers-to-f
 with `validated_languages = []`, so it gathers facts and hands every case off
 but never guides a fund action ([evaluation.md §3.1](evaluation.md#31-pilot)). Production configs pin a concrete model
 version rather than an alias such as `jev-latest`, so the calibrated thresholds
-always match the model that answers ([evaluation.md](evaluation.md)). An answer reporting any other model is rejected as `Malformed`, and error bodies are never kept, since they may echo party text. Every
-evaluation row records the judge id, so results from different providers are
-never mixed up.
+always match the model that answers ([evaluation.md](evaluation.md)). When a
+proxy or router requires a shorter request model id and returns a dated snapshot
+id in the response, set `response_model` to pin the expected response model id
+explicitly (it defaults to `model`). An answer reporting any other model is
+rejected as `Malformed`, and error bodies are never kept, since they may echo
+party text. Every evaluation row records the judge id, so results from different
+providers are never mixed up.
 
 
 ## 6. Dispute lifecycle (notifier)
@@ -778,6 +782,7 @@ handoff_grace = "30m"                    # facts gathered → time for the parti
 [judge]                                   # see §5.2; switching provider is a config change
 provider = "typesafe"                     # typesafe | recorded | <future providers>
 model = "jev-1.13.0"                      # pin a concrete version; aliases like jev-latest can move
+# response_model = "jev-1.13.0"           # optional: pin the response model id when a proxy returns a dated snapshot
 api_base = "https://api.typesafe.ai"
 api_key_env = "TYPESAFE_API_KEY"         # the operator's own key; each operator pays for its usage
 timeout = "10s"

@@ -324,6 +324,39 @@ fn unknown_provider_is_rejected() {
 }
 
 #[test]
+fn response_model_defaults_to_model_and_can_be_overridden() {
+    let default_cfg = Settings::parse(&minimal(""), base_env()).unwrap();
+    assert_eq!(default_cfg.config.judge.response_model, None);
+    assert_eq!(
+        default_cfg.config.judge.expected_response_model(),
+        "jev-1.13.0"
+    );
+
+    let text = minimal(
+        "[judge]\nmodel = \"typesafe/jev-1.13\"\nresponse_model = \"typesafe/jev-1.13-20260917\"\n",
+    );
+    let custom = Settings::parse(&text, base_env()).unwrap();
+    assert_eq!(
+        custom.config.judge.response_model.as_deref(),
+        Some("typesafe/jev-1.13-20260917")
+    );
+    assert_eq!(
+        custom.config.judge.expected_response_model(),
+        "typesafe/jev-1.13-20260917"
+    );
+}
+
+#[test]
+fn empty_response_model_is_rejected() {
+    let err = error_of(&minimal("[judge]\nresponse_model = \"   \"\n"), base_env());
+
+    assert!(
+        err.contains("judge.response_model must not be empty"),
+        "{err}"
+    );
+}
+
+#[test]
 fn threshold_out_of_range_is_rejected() {
     let text = minimal(
         "[judge.thresholds.\"typesafe/jev-1.13.0\"]\n\

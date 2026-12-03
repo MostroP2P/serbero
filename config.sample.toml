@@ -51,6 +51,7 @@ handoff_grace = "30m"                     # facts gathered → time for the part
 [judge]
 provider = "typesafe"                     # typesafe | recorded
 model = "jev-1.13.0"                      # pin a concrete version
+# response_model = "jev-1.13.0"           # optional: pin a distinct response model id when using a proxy/router
 api_base = "https://api.typesafe.ai"
 api_key_env = "TYPESAFE_API_KEY"          # the operator's own key
 timeout = "10s"
