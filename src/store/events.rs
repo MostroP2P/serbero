@@ -166,6 +166,31 @@ pub fn still_pending(
     rows.map(|r| r.map_err(Into::into)).collect()
 }
 
+// The `done` lookup is bounded by the pending event's dispute so it uses
+// `idx_events_dispute`: unbounded, it scans the whole table once per
+// pending event, every timer tick, while holding the store lock.
+const OPEN_BRIEFS_SQL: &str = "SELECT p.session_id FROM events p
+     WHERE p.kind = ?1 AND p.session_id IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM events d
+                       WHERE d.dispute_id = p.dispute_id
+                         AND d.kind = ?2 AND d.session_id = p.session_id
+                         AND json_extract(d.payload_json, '$.pending') = p.id)
+     GROUP BY p.session_id
+     ORDER BY min(p.id)";
+
+/// Sessions with a `pending` event that no `done` event names by its id
+/// (`{"pending": <id>}`), oldest first. Unlike [`still_pending`], another
+/// brief delivered later in the same dispute does not hide one.
+pub fn sessions_with_open_briefs(
+    conn: &Connection,
+    pending: &str,
+    done: &str,
+) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(OPEN_BRIEFS_SQL)?;
+    let rows = stmt.query_map(params![pending, done], |row| row.get(0))?;
+    rows.map(|r| r.map_err(Into::into)).collect()
+}
+
 /// A mediated dispute that reached its final status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolution {
@@ -260,6 +285,26 @@ mod tests {
             payload: json!({ "solver": "abc", "ok": true }),
             now,
         }
+    }
+
+    #[test]
+    fn the_open_briefs_lookup_searches_done_events_by_dispute() {
+        let store = Store::open_in_memory().unwrap();
+        let mut stmt = store
+            .conn()
+            .prepare(&format!("EXPLAIN QUERY PLAN {OPEN_BRIEFS_SQL}"))
+            .unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(params!["brief_pending", "brief_sent"], |row| row.get(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("SEARCH d USING INDEX idx_events_dispute")),
+            "{plan:?}"
+        );
     }
 
     #[test]
