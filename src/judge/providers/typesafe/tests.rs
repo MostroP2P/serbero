@@ -370,6 +370,55 @@ async fn bodies_that_do_not_fit_are_malformed() {
 }
 
 #[tokio::test]
+async fn response_model_pins_a_different_response_id_when_configured() {
+    let server = MockServer::start().await;
+    let mut expected_req = expected_request();
+    expected_req["model"] = json!("typesafe/jev-1.13");
+    let mut body = answers_body();
+    body["model"] = json!("typesafe/jev-1.13-20260917");
+    Mock::given(method("POST"))
+        .and(path("/v1/systemone"))
+        .and(body_json(expected_req))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let cfg = JudgeConfig {
+        model: "typesafe/jev-1.13".into(),
+        response_model: Some("typesafe/jev-1.13-20260917".into()),
+        ..config(&server)
+    };
+    let judge = TypeSafeJudge::new(&cfg, KEY)
+        .unwrap()
+        .with_retry(fast_retry(0));
+
+    let judged = judge.evaluate(&state(), &questions()).await.unwrap();
+
+    assert_eq!(judge.id(), "typesafe/typesafe/jev-1.13-20260917");
+    assert_eq!(judged.answers["wants_human"], Answer::Noul { p_yes: 0.12 });
+}
+
+#[tokio::test]
+async fn response_model_rejects_an_unexpected_snapshot() {
+    let server = MockServer::start().await;
+    let mut body = answers_body();
+    body["model"] = json!("typesafe/jev-1.13-20261201");
+    respond(&server, ResponseTemplate::new(200).set_body_json(body)).await;
+    let cfg = JudgeConfig {
+        model: "typesafe/jev-1.13".into(),
+        response_model: Some("typesafe/jev-1.13-20260917".into()),
+        ..config(&server)
+    };
+    let judge = TypeSafeJudge::new(&cfg, KEY)
+        .unwrap()
+        .with_retry(fast_retry(0));
+
+    let err = judge.evaluate(&state(), &questions()).await.unwrap_err();
+
+    assert!(matches!(err, JudgeError::Malformed(_)), "{err:?}");
+}
+
+#[tokio::test]
 async fn health_check_lists_models_with_the_key() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

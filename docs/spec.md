@@ -336,16 +336,25 @@ pub trait Judge: Send + Sync {
 
 **Switching provider** means editing `[judge]` in the config (`provider`,
 `model`, `api_base`, `api_key_env`) and restarting. Because calibration differs
-between models, thresholds are stored per provider
-(`[judge.thresholds."<provider>/<model>"]`), and a provider or model is enabled
-only after it passes the golden set. The one exception is a pilot, which runs
-the uncalibrated defaults of [judgments.md §3](judgments.md#3-from-answers-to-facts)
+between models, thresholds are stored per pinned judge
+(`[judge.thresholds."<provider>/<response_model>"]`, falling back to
+`"<provider>/<model>"` when `response_model` is unset), and a provider or model
+is enabled only after it passes the golden set. The one exception is a pilot,
+which runs the uncalibrated defaults of [judgments.md §3](judgments.md#3-from-answers-to-facts)
 with `validated_languages = []`, so it gathers facts and hands every case off
 but never guides a fund action ([evaluation.md §3.1](evaluation.md#31-pilot)). Production configs pin a concrete model
 version rather than an alias such as `jev-latest`, so the calibrated thresholds
-always match the model that answers ([evaluation.md](evaluation.md)). An answer reporting any other model is rejected as `Malformed`, and error bodies are never kept, since they may echo party text. Every
-evaluation row records the judge id, so results from different providers are
-never mixed up.
+always match the model that answers ([evaluation.md](evaluation.md)). When a
+proxy or router requires a shorter request model id and returns a dated snapshot
+id in the response, set `response_model` to pin the expected response model id
+explicitly (it defaults to `model`); both the judge id and the threshold lookup
+key use `<provider>/<response_model>`. If the router's model id already carries
+a vendor prefix (for example `response_model = "typesafe/jev-1.13-20260917"`),
+the provider prefix is still prepended verbatim, so the threshold key is
+`typesafe/typesafe/jev-1.13-20260917`. An answer reporting any other model is
+rejected as `Malformed`, and error bodies are never kept, since they may echo
+party text. Every evaluation row records the judge id, so results from different
+providers or snapshots are never mixed up.
 
 
 ## 6. Dispute lifecycle (notifier)
@@ -778,6 +787,7 @@ handoff_grace = "30m"                    # facts gathered → time for the parti
 [judge]                                   # see §5.2; switching provider is a config change
 provider = "typesafe"                     # typesafe | recorded | <future providers>
 model = "jev-1.13.0"                      # pin a concrete version; aliases like jev-latest can move
+# response_model = "jev-1.13.0"           # optional: pin the response model id when a proxy returns a dated snapshot
 api_base = "https://api.typesafe.ai"
 api_key_env = "TYPESAFE_API_KEY"         # the operator's own key; each operator pays for its usage
 timeout = "10s"
@@ -843,6 +853,9 @@ mediation: with it disabled, Serbero logs a warning and sends them nothing
 - **Retention:** depends on the provider. TypeSafe does not train on requests,
   and operators handling real disputes should request zero-data retention.
   Any new provider is reviewed for the same guarantees before it is enabled.
+  Routing judge requests through a System One proxy or router sends party text
+  (the judge `state`) to an additional third party; operators who configure a
+  router should verify its logging and retention terms as well.
 - **Disclosure:** the opening message (`intro`) tells each party they are
   talking to an automated assistant and that messages in the chat may be
   monitored and processed by an automated service. The first message a party

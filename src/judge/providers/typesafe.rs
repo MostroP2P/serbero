@@ -58,6 +58,7 @@ impl RetryPolicy {
 pub struct TypeSafeJudge {
     id: String,
     model: String,
+    expected_response_model: String,
     api_base: String,
     api_key: String,
     http: reqwest::Client,
@@ -76,6 +77,7 @@ impl TypeSafeJudge {
         Ok(Self {
             id: config.judge_key(),
             model: config.model.clone(),
+            expected_response_model: config.expected_response_model().to_owned(),
             api_base: config.api_base.trim_end_matches('/').to_owned(),
             api_key: api_key.to_owned(),
             http,
@@ -106,10 +108,10 @@ impl TypeSafeJudge {
         // Thresholds are calibrated per model: answers from any other model
         // (a fallback, or an alias that moved) must not be used under this
         // judge's id.
-        if wire.model != self.model {
+        if wire.model != self.expected_response_model {
             return Err(JudgeError::Malformed(format!(
-                "answered by model {}, configured {}",
-                wire.model, self.model
+                "answered by model {}, expected {}",
+                wire.model, self.expected_response_model
             ))
             .into());
         }

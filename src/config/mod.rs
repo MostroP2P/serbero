@@ -199,12 +199,17 @@ impl Default for MediationConfig {
 pub struct JudgeConfig {
     pub provider: String,
     pub model: String,
+    /// Model identifier expected in the provider's response, when a proxy or
+    /// router requires a short alias in requests but reports a dated snapshot
+    /// id in responses (defaults to `model`).
+    pub response_model: Option<String>,
     pub api_base: String,
     pub api_key_env: String,
     #[serde(deserialize_with = "duration::deserialize")]
     pub timeout: Duration,
     pub max_retries: u32,
-    /// Calibrated thresholds keyed by `"<provider>/<model>"`.
+    /// Calibrated thresholds keyed by `"<provider>/<response_model>"`
+    /// (or `"<provider>/<model>"` when `response_model` is unset).
     pub thresholds: BTreeMap<String, Thresholds>,
 }
 
@@ -213,6 +218,7 @@ impl Default for JudgeConfig {
         Self {
             provider: "typesafe".into(),
             model: "jev-1.13.0".into(),
+            response_model: None,
             api_base: "https://api.typesafe.ai".into(),
             api_key_env: "TYPESAFE_API_KEY".into(),
             timeout: Duration::from_secs(10),
@@ -223,9 +229,17 @@ impl Default for JudgeConfig {
 }
 
 impl JudgeConfig {
-    /// `"<provider>/<model>"`, the key thresholds are stored under.
+    /// Model identifier expected in judge responses (`response_model` if set,
+    /// otherwise `model`).
+    pub fn expected_response_model(&self) -> &str {
+        self.response_model.as_deref().unwrap_or(&self.model)
+    }
+
+    /// `"<provider>/<expected_response_model>"`, the key thresholds and
+    /// evaluation rows are stored under so calibrated thresholds always match
+    /// the pinned snapshot that answers.
     pub fn judge_key(&self) -> String {
-        format!("{}/{}", self.provider, self.model)
+        format!("{}/{}", self.provider, self.expected_response_model())
     }
 
     /// Thresholds calibrated for the configured provider and model, if any.
@@ -410,6 +424,12 @@ impl Config {
         }
         if j.model.trim().is_empty() {
             return invalid("judge.model must not be empty");
+        }
+        if j.response_model
+            .as_deref()
+            .is_some_and(|m| m.trim().is_empty())
+        {
+            return invalid("judge.response_model must not be empty");
         }
         check_non_zero("judge.timeout", j.timeout)?;
         for (key, thresholds) in &j.thresholds {
