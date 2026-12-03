@@ -208,7 +208,8 @@ pub struct JudgeConfig {
     #[serde(deserialize_with = "duration::deserialize")]
     pub timeout: Duration,
     pub max_retries: u32,
-    /// Calibrated thresholds keyed by `"<provider>/<model>"`.
+    /// Calibrated thresholds keyed by `"<provider>/<response_model>"`
+    /// (or `"<provider>/<model>"` when `response_model` is unset).
     pub thresholds: BTreeMap<String, Thresholds>,
 }
 
@@ -234,9 +235,11 @@ impl JudgeConfig {
         self.response_model.as_deref().unwrap_or(&self.model)
     }
 
-    /// `"<provider>/<model>"`, the key thresholds are stored under.
+    /// `"<provider>/<expected_response_model>"`, the key thresholds and
+    /// evaluation rows are stored under so calibrated thresholds always match
+    /// the pinned snapshot that answers.
     pub fn judge_key(&self) -> String {
-        format!("{}/{}", self.provider, self.model)
+        format!("{}/{}", self.provider, self.expected_response_model())
     }
 
     /// Thresholds calibrated for the configured provider and model, if any.

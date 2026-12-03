@@ -394,7 +394,7 @@ async fn response_model_pins_a_different_response_id_when_configured() {
 
     let judged = judge.evaluate(&state(), &questions()).await.unwrap();
 
-    assert_eq!(judge.id(), "typesafe/typesafe/jev-1.13");
+    assert_eq!(judge.id(), "typesafe/typesafe/jev-1.13-20260917");
     assert_eq!(judged.answers["wants_human"], Answer::Noul { p_yes: 0.12 });
 }
 

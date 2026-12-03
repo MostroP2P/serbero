@@ -51,14 +51,18 @@ handoff_grace = "30m"                     # facts gathered → time for the part
 [judge]
 provider = "typesafe"                     # typesafe | recorded
 model = "jev-1.13.0"                      # pin a concrete version
-# response_model = "jev-1.13.0"           # optional: pin a distinct response model id when using a proxy/router
+# response_model = "jev-1.13.0"           # optional: pin the response snapshot id when a proxy/router returns a different id
 api_base = "https://api.typesafe.ai"
 api_key_env = "TYPESAFE_API_KEY"          # the operator's own key
 timeout = "10s"
 max_retries = 3
 
-# Thresholds, one table per "<provider>/<model>". Without a table for the
-# configured judge, mediation stays disabled. These are the defaults of
+# Thresholds, one table per "<provider>/<response_model>" (or "<provider>/<model>"
+# when response_model is unset). When using a router whose model ids include a
+# vendor prefix (e.g. response_model = "typesafe/jev-1.13-20260917"), the
+# provider prefix is still prepended, so the table key is
+# "typesafe/typesafe/jev-1.13-20260917". Without a table for the configured
+# judge, mediation stays disabled. These are the defaults of
 # docs/judgments.md §3, not yet calibrated on a full golden set: uncomment them
 # to run a pilot (docs/evaluation.md §3.1). With validated_languages empty,
 # Serbero gathers the facts and hands every case to the [[solvers]] above, so a

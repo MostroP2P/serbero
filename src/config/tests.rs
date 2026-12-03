@@ -344,6 +344,40 @@ fn response_model_defaults_to_model_and_can_be_overridden() {
         custom.config.judge.expected_response_model(),
         "typesafe/jev-1.13-20260917"
     );
+    assert_eq!(
+        custom.config.judge.judge_key(),
+        "typesafe/typesafe/jev-1.13-20260917"
+    );
+}
+
+#[test]
+fn response_model_selects_thresholds_by_the_pinned_response_snapshot() {
+    let text = minimal(
+        "[judge]\n\
+         model = \"typesafe/jev-1.13\"\n\
+         response_model = \"typesafe/jev-1.13-20260917\"\n\
+         [judge.thresholds.\"typesafe/typesafe/jev-1.13\"]\n\
+         guide = 0.85\nfact = 0.75\nhuman_request = 0.75\nfraud = 0.55\nconflict = 0.70\noutside_scope = 0.75\n\
+         [judge.thresholds.\"typesafe/typesafe/jev-1.13-20260917\"]\n\
+         guide = 0.92\nfact = 0.82\nhuman_request = 0.82\nfraud = 0.62\nconflict = 0.77\noutside_scope = 0.82\n",
+    );
+    let settings = Settings::parse(&text, base_env()).unwrap();
+
+    let active = settings.config.judge.active_thresholds().unwrap();
+    assert_eq!(active.guide, 0.92);
+
+    // Moving response_model to an uncalibrated snapshot must not inherit the old thresholds.
+    let moved = minimal(
+        "[judge]\n\
+         model = \"typesafe/jev-1.13\"\n\
+         response_model = \"typesafe/jev-1.13-20261201\"\n\
+         [judge.thresholds.\"typesafe/typesafe/jev-1.13\"]\n\
+         guide = 0.85\nfact = 0.75\nhuman_request = 0.75\nfraud = 0.55\nconflict = 0.70\noutside_scope = 0.75\n\
+         [judge.thresholds.\"typesafe/typesafe/jev-1.13-20260917\"]\n\
+         guide = 0.92\nfact = 0.82\nhuman_request = 0.82\nfraud = 0.62\nconflict = 0.77\noutside_scope = 0.82\n",
+    );
+    let moved_settings = Settings::parse(&moved, base_env()).unwrap();
+    assert!(moved_settings.config.judge.active_thresholds().is_none());
 }
 
 #[test]
