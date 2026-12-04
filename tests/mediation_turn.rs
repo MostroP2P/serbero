@@ -48,6 +48,8 @@ struct Outbox {
     fail_on: Arc<Mutex<Option<&'static str>>>,
     /// Every send hangs this long first, as on a relay that never answers.
     stall: Arc<Mutex<Duration>>,
+    /// Sends to this solver of texts containing this fail.
+    fail_to: Arc<Mutex<Option<(PublicKey, &'static str)>>>,
 }
 
 impl DmSender for Outbox {
@@ -64,7 +66,12 @@ impl DmSender for Outbox {
             .lock()
             .unwrap()
             .is_some_and(|part| text.contains(part));
-        if self.failing.load(Ordering::SeqCst) || matches {
+        let to_failing = self
+            .fail_to
+            .lock()
+            .unwrap()
+            .is_some_and(|(solver, part)| solver == to && text.contains(part));
+        if self.failing.load(Ordering::SeqCst) || matches || to_failing {
             return Err(serbero::error::Error::Nostr("relay rejected".into()));
         }
         self.sent.lock().unwrap().push((to, text.to_owned()));
@@ -265,6 +272,8 @@ struct Options {
     second_session: bool,
     /// A pilot: no language is validated, so no guidance is ever sent.
     pilot: bool,
+    /// A second `write` solver is configured.
+    second_solver: bool,
 }
 
 /// The observer some scripts add, e.g. mostro-watchdog relaying to a team
@@ -417,10 +426,15 @@ async fn script_with(picks: &[(&'static str, (&'static str, f64))], options: Opt
         solvers: if options.no_solvers {
             vec![]
         } else {
-            vec![Solver {
+            let solver = || Solver {
                 pubkey: Keys::generate().public_key(),
                 permission: Permission::Write,
-            }]
+            };
+            if options.second_solver {
+                vec![solver(), solver()]
+            } else {
+                vec![solver()]
+            }
         },
         observers: if options.observer {
             vec![observer()]
@@ -2448,4 +2462,63 @@ async fn a_takeover_brief_still_being_sent_is_neither_resent_nor_waited_for() {
 
     assert_eq!(takeover_briefs(&script), 1, "{:?}", event_kinds(&script));
     assert_eq!(open_briefs(&script), 0);
+}
+
+/// #88: with two solvers, one who missed a transcript part gets the brief
+/// again on the next retry; the one who got it all does not.
+#[tokio::test]
+async fn a_brief_is_retried_for_the_solver_who_missed_part_of_it() {
+    let script = script_with(
+        &[],
+        Options {
+            second_solver: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let (got_all, missed) = (
+        script.mediator.solvers[0].pubkey,
+        script.mediator.solvers[1].pubkey,
+    );
+    let session = sessions::get(script.store.lock().unwrap().conn(), "s1")
+        .unwrap()
+        .unwrap();
+    *script.outbox.fail_to.lock().unwrap() = Some((missed, "· transcript ("));
+
+    script
+        .mediator
+        .hand_off(&session, HandoffReason::HumanRequested, None, 10_000)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        script.outbox.texts_to(&got_all).len(),
+        2,
+        "brief and transcript"
+    );
+    assert_eq!(script.outbox.texts_to(&missed).len(), 1, "the brief only");
+    assert_eq!(open_briefs(&script), 1, "{:?}", event_kinds(&script));
+    *script.outbox.fail_to.lock().unwrap() = None;
+
+    script.mediator.tick(10_000 + 600).await.unwrap();
+
+    assert_eq!(
+        script.outbox.texts_to(&got_all).len(),
+        2,
+        "nothing sent again"
+    );
+    let resent = script.outbox.texts_to(&missed);
+    assert_eq!(resent.len(), 3, "{resent:?}");
+    assert!(
+        resent[1].starts_with("Dispute d1 · handed off:"),
+        "{resent:?}"
+    );
+    assert!(
+        resent[2].starts_with("Dispute d1 · transcript ("),
+        "{resent:?}"
+    );
+    assert_eq!(open_briefs(&script), 0);
+
+    script.mediator.tick(10_000 + 1200).await.unwrap();
+    assert_eq!(script.outbox.texts_to(&missed).len(), 3, "closed for good");
 }

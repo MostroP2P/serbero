@@ -267,9 +267,8 @@ impl<S: DmSender + Send + Sync + 'static> Mediator<S> {
                 facts: &l.facts,
                 last_message_id: l.last_message_id,
             });
-            if self.brief_solvers(session, subject, reading, now).await? > 0 {
-                self.brief_delivered(session, pending, now)?;
-            }
+            self.send_brief(session, pending, subject, reading, now)
+                .await?;
         }
         Ok(())
     }

@@ -99,12 +99,8 @@ impl<S: DmSender> Mediator<S> {
             self.wake_observers(queued);
             (pending, claim)
         };
-        let delivered = self
-            .brief_solvers(session, Subject::Guide(path), Some(reading), now)
+        self.send_brief(session, pending, Subject::Guide(path), Some(reading), now)
             .await?;
-        if delivered > 0 {
-            self.brief_delivered(session, pending, now)?;
-        }
         drop(claim);
         self.send_guides(session, path).await?;
         Ok(())
