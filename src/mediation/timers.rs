@@ -232,21 +232,15 @@ impl<S: DmSender + Send + Sync + 'static> Mediator<S> {
     }
 
     /// Sends the session's pending briefs that are `due`, each with the last
-    /// turn's reading, and marks the ones a solver received.
+    /// turn's reading, and marks the ones a solver received. A brief another
+    /// caller is still sending is skipped, not waited for: a slow relay
+    /// holds up no other brief.
     pub(super) async fn send_pending_briefs(
         &self,
         session: &Session,
         now: i64,
         due: Due,
     ) -> Result<()> {
-        // Checked before waiting on `briefing`: a brief stalled on a slow
-        // relay must not hold up sessions with nothing to send.
-        if !self.has_due_brief(session, now, due)? {
-            return Ok(());
-        }
-        // History is read again under the lock, so a brief another caller
-        // has just delivered is seen as sent.
-        let _briefing = self.briefing.lock().await;
         let (messages, history) = {
             let store = self.lock_store()?;
             (
@@ -256,6 +250,14 @@ impl<S: DmSender + Send + Sync + 'static> Mediator<S> {
         };
         for (pending, subject, recorded_at) in pending_briefs(session, &history) {
             if !due.includes(subject, recorded_at, now) {
+                continue;
+            }
+            let Some(_claim) = self.briefs_in_flight.claim(pending) else {
+                continue;
+            };
+            // Read again once claimed: a send that finished after the read
+            // above recorded `brief_sent` before it released the brief.
+            if !self.brief_open(session, pending)? {
                 continue;
             }
             let last = self.last_reading(session, &messages)?;
@@ -272,14 +274,15 @@ impl<S: DmSender + Send + Sync + 'static> Mediator<S> {
         Ok(())
     }
 
-    fn has_due_brief(&self, session: &Session, now: i64, due: Due) -> Result<bool> {
-        let history = {
-            let store = self.lock_store()?;
-            events::list_for_dispute(store.conn(), &session.dispute_id)?
-        };
-        Ok(pending_briefs(session, &history)
-            .into_iter()
-            .any(|(_, subject, recorded_at)| due.includes(subject, recorded_at, now)))
+    /// Whether no `brief_sent` event closes the `brief_pending` event
+    /// `pending` yet.
+    fn brief_open(&self, session: &Session, pending: i64) -> Result<bool> {
+        let store = self.lock_store()?;
+        Ok(
+            !events::list_for_dispute(store.conn(), &session.dispute_id)?
+                .iter()
+                .any(|e| e.kind == BRIEF_SENT && e.payload["pending"].as_i64() == Some(pending)),
+        )
     }
 
     /// Resends "mediation could not start" notices no solver received, for

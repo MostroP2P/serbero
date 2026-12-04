@@ -93,7 +93,7 @@ impl<S: DmSender> Mediator<S> {
         reading: Option<TurnReading<'_>>,
         now: i64,
     ) -> Result<bool> {
-        let pending = {
+        let (pending, claim) = {
             let store = self.lock_store()?;
             // One transaction: a handed-off session always has its cutoff
             // and a pending brief, even if the process stops right after.
@@ -120,9 +120,12 @@ impl<S: DmSender> Mediator<S> {
             let pending = pending_brief(&tx, session, json!({ "reason": reason.as_str() }), now)?;
             let subject = Subject::Handoff(reason).text();
             let queued = self.queue_for_observers(&tx, &session.dispute_id, &subject, now)?;
+            // Claimed before the commit, while the store is locked, so the
+            // timer never sees this brief pending and unclaimed.
+            let claim = self.briefs_in_flight.claim(pending);
             tx.commit()?;
             self.wake_observers(queued);
-            pending
+            (pending, claim)
         };
         let delivered = self
             .brief_solvers(session, Subject::Handoff(reason), reading, now)
@@ -132,6 +135,7 @@ impl<S: DmSender> Mediator<S> {
         if delivered > 0 {
             self.brief_delivered(session, pending, now)?;
         }
+        drop(claim);
         for party in [Party::Buyer, Party::Seller] {
             // The timer may have sent it while the brief went out.
             if self.received(session, party, HANDOFF_NOTICE)? {

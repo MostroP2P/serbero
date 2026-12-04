@@ -71,7 +71,7 @@ impl<S: DmSender> Mediator<S> {
         reading: TurnReading<'_>,
         now: i64,
     ) -> Result<()> {
-        let pending = {
+        let (pending, claim) = {
             let store = self.lock_store()?;
             // One transaction: a `guiding` session always has its path and
             // a pending brief, even if the process stops right after.
@@ -92,9 +92,12 @@ impl<S: DmSender> Mediator<S> {
             let pending = pending_brief(&tx, session, json!({ "path": path.as_str() }), now)?;
             let subject = Subject::Guide(path).text();
             let queued = self.queue_for_observers(&tx, &session.dispute_id, &subject, now)?;
+            // Claimed before the commit, while the store is locked, so the
+            // timer never sees this brief pending and unclaimed.
+            let claim = self.briefs_in_flight.claim(pending);
             tx.commit()?;
             self.wake_observers(queued);
-            pending
+            (pending, claim)
         };
         let delivered = self
             .brief_solvers(session, Subject::Guide(path), Some(reading), now)
@@ -102,6 +105,7 @@ impl<S: DmSender> Mediator<S> {
         if delivered > 0 {
             self.brief_delivered(session, pending, now)?;
         }
+        drop(claim);
         self.send_guides(session, path).await?;
         Ok(())
     }
