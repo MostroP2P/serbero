@@ -398,7 +398,11 @@ Timers never call Jev. They are pure functions in `src/policy/timers.rs`:
   within 2 minutes of the handoff or guidance, which may still be sending
   them), a takeover's brief (its session is superseded, so it is found by
   its pending event; not within 2 minutes of the takeover), and a resolved
-  dispute's closing.
+  dispute's closing. A brief whose send is still in progress, however long
+  it takes, is skipped rather than resent or waited for: each sender claims
+  the brief's `brief_pending` id for the whole send (`src/mediation/in_flight.rs`).
+  Claims live in memory, so a send cut short by a stop is retried after
+  restart.
 - A `flood` handoff shows the solvers the last judged turn's reading; the
   flooding turn itself is not judged.
 - A turn whose session was handed off or ended while the judge worked is

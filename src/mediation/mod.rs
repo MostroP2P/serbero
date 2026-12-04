@@ -12,6 +12,7 @@ pub mod guide;
 pub mod handoff;
 pub mod history;
 pub mod hold;
+pub mod in_flight;
 pub mod observers;
 pub mod settle;
 pub mod timers;
@@ -125,9 +126,9 @@ pub struct Mediator<S> {
     pub judge: RwLock<Option<Arc<ReadyJudge>>>,
     /// Held while a resolved dispute's closing runs (`guide::finish`).
     pub finishing: tokio::sync::Mutex<()>,
-    /// Held while pending briefs are sent (`timers::send_pending_briefs`),
-    /// so a takeover's hook and the timer task never send one twice.
-    pub briefing: tokio::sync::Mutex<()>,
+    /// Briefs being sent, claimed by each sender for the whole send, so a
+    /// brief is never sent twice at once (`in_flight`).
+    pub briefs_in_flight: in_flight::BriefsInFlight,
 }
 
 /// What the node's instance-info event says about protocol support.

@@ -606,7 +606,9 @@ otherwise every solver.
 The session is marked `handed_off` before anything is sent, so a session is
 handed off once and never after it ended. A brief counts as delivered only
 when a solver got it and every transcript part; otherwise, including when no
-solver is configured, it is recorded as a `brief_pending` event. Messages
+solver is configured, it is recorded as a `brief_pending` event. A brief is
+never sent twice at once: a retry skips a brief whose first send is still in
+progress, even past the retry grace. Messages
 from an update no solver received in full are sent again with the next
 update, and after a restart any message the solvers have not seen is
 forwarded.

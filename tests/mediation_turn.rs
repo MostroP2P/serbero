@@ -431,7 +431,7 @@ async fn script_with(picks: &[(&'static str, (&'static str, f64))], options: Opt
         own_takes: Arc::default(),
         judge: Default::default(),
         finishing: Default::default(),
-        briefing: Default::default(),
+        briefs_in_flight: Default::default(),
     });
     if !options.not_ready {
         mediator.set_ready(ReadyJudge {
@@ -2392,14 +2392,60 @@ async fn a_takeover_does_not_resend_a_handoff_brief_still_being_sent() {
     );
 }
 
-/// Found by review: a takeover brief stalled on a slow relay holds
-/// `briefing`; a session with nothing pending must not wait for it.
+fn handoff_briefs(script: &Script) -> usize {
+    script
+        .outbox
+        .texts()
+        .iter()
+        .filter(|t| t.starts_with("Dispute d1 · handed off:"))
+        .count()
+}
+
+/// #89: a handoff brief whose first send outlasts the retry grace (a slow
+/// judge or relay) must not be sent again by the timer meanwhile.
 #[tokio::test]
-async fn a_tick_does_not_wait_for_a_stalled_brief_when_nothing_is_pending() {
+async fn a_handoff_brief_still_being_sent_past_the_grace_is_not_resent() {
     let script = script(&[]).await;
-    let _stalled = script.mediator.briefing.lock().await;
+    let session = sessions::get(script.store.lock().unwrap().conn(), "s1")
+        .unwrap()
+        .unwrap();
+    *script.outbox.stall.lock().unwrap() = Duration::from_millis(800);
+    let mediator = Arc::clone(&script.mediator);
+    let handing_off = tokio::spawn(async move {
+        mediator
+            .hand_off(&session, HandoffReason::HumanRequested, None, 10_000)
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
 
-    let tick = tokio::time::timeout(Duration::from_secs(2), script.mediator.tick(9_001)).await;
+    script.mediator.tick(10_000 + 600).await.unwrap();
+    assert!(
+        handing_off.await.unwrap(),
+        "the handoff claimed the session"
+    );
 
-    assert!(tick.is_ok(), "the tick waited on another session's brief");
+    assert_eq!(handoff_briefs(&script), 1, "{:?}", script.outbox.texts());
+    assert_eq!(open_briefs(&script), 0);
+}
+
+/// #89: a takeover brief still being sent is neither sent again by the
+/// timer nor waited for, so a slow relay holds up no other session.
+#[tokio::test]
+async fn a_takeover_brief_still_being_sent_is_neither_resent_nor_waited_for() {
+    let script = script(&[]).await;
+    *script.outbox.stall.lock().unwrap() = Duration::from_millis(800);
+    take_over(&script).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let tick = tokio::time::timeout(
+        Duration::from_millis(500),
+        script.mediator.tick(9_001 + 600),
+    )
+    .await;
+    assert!(tick.is_ok(), "the tick waited on the brief in flight");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    assert_eq!(takeover_briefs(&script), 1, "{:?}", event_kinds(&script));
+    assert_eq!(open_briefs(&script), 0);
 }
