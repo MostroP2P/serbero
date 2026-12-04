@@ -7,6 +7,8 @@ section `[X.Y.Z]` as its release notes.
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-04
+
 ### Fixed
 
 - `deploy/serbero.service` referred to the credentials directory with the `%d`
