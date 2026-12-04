@@ -2,6 +2,9 @@
 //! transcript to the solvers, the notice to the parties, and afterwards the
 //! parties' new messages forwarded as updates.
 
+use std::collections::HashSet;
+
+use nostr_sdk::prelude::PublicKey;
 use serde_json::{Value, json};
 
 use super::{Mediator, ReadyJudge};
@@ -29,8 +32,12 @@ const UPDATE_EVENT: &str = "update_sent";
 /// A brief no solver has received yet, recorded before it is sent; the
 /// timer task retries it until a `brief_sent` event closes it.
 pub const BRIEF_PENDING: &str = "brief_pending";
-/// Closes a `brief_pending` event (`{"pending": <its id>}`).
+/// Closes a `brief_pending` event (`{"pending": <its id>}`) once every
+/// recipient solver received the whole brief.
 pub(super) const BRIEF_SENT: &str = "brief_sent";
+/// One solver received a pending brief in full (`{"pending": <its id>,
+/// "solver": <hex pubkey>}`), so retries leave that solver out.
+const BRIEF_DELIVERED_TO: &str = "brief_delivered_to";
 
 /// The `brief_pending` payload of a takeover's brief, recorded by the
 /// notifier in the transaction that supersedes the session.
@@ -127,14 +134,10 @@ impl<S: DmSender> Mediator<S> {
             self.wake_observers(queued);
             (pending, claim)
         };
-        let delivered = self
-            .brief_solvers(session, Subject::Handoff(reason), reading, now)
+        // A solver who did not get all of it (or no solver configured)
+        // leaves the brief pending, and the timer task retries it.
+        self.send_brief(session, pending, Subject::Handoff(reason), reading, now)
             .await?;
-        // With no delivery (or no solver configured) the brief stays
-        // pending, and the timer task retries it.
-        if delivered > 0 {
-            self.brief_delivered(session, pending, now)?;
-        }
         drop(claim);
         for party in [Party::Buyer, Party::Seller] {
             // The timer may have sent it while the brief went out.
@@ -151,13 +154,75 @@ impl<S: DmSender> Mediator<S> {
     /// Asks the judge the brief questions (when a reading exists), then
     /// sends the brief and the transcript to the recipients. Returns how
     /// many solvers received the brief.
-    pub async fn brief_solvers(
+    /// Sends a pending brief to each recipient solver that has not received
+    /// it in full yet, records who did, and closes it once every recipient
+    /// has. A solver who missed a part gets the whole brief again on a
+    /// retry; one who got it all is never sent it again.
+    pub(super) async fn send_brief(
+        &self,
+        session: &Session,
+        pending: i64,
+        subject: Subject,
+        reading: Option<TurnReading<'_>>,
+        now: i64,
+    ) -> Result<()> {
+        let (all, done) = {
+            let store = self.lock_store()?;
+            let assigned =
+                disputes::get(store.conn(), &session.dispute_id)?.and_then(|d| d.assigned_solver);
+            let done: HashSet<String> =
+                events::list_for_dispute(store.conn(), &session.dispute_id)?
+                    .into_iter()
+                    .filter(|e| e.kind == BRIEF_DELIVERED_TO)
+                    .filter(|e| e.payload["pending"].as_i64() == Some(pending))
+                    .filter_map(|e| e.payload["solver"].as_str().map(str::to_owned))
+                    .collect();
+            (recipients(&self.solvers, assigned.as_deref()), done)
+        };
+        if all.is_empty() {
+            tracing::warn!(dispute_id = %session.dispute_id, "no solvers configured; nothing sent");
+            return Ok(());
+        }
+        let missing: Vec<Solver> = all
+            .iter()
+            .filter(|s| !done.contains(&s.pubkey.to_hex()))
+            .copied()
+            .collect();
+        let complete = if missing.is_empty() {
+            Vec::new()
+        } else {
+            self.brief_solvers(session, subject, reading, &missing, now)
+                .await?
+        };
+        let store = self.lock_store()?;
+        let tx = store.conn().unchecked_transaction()?;
+        for solver in &complete {
+            append_brief_event(
+                &tx,
+                session,
+                BRIEF_DELIVERED_TO,
+                json!({ "pending": pending, "solver": solver.to_hex() }),
+                now,
+            )?;
+        }
+        if complete.len() == missing.len() {
+            append_brief_event(&tx, session, BRIEF_SENT, json!({ "pending": pending }), now)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Asks the judge the brief questions (when a reading exists), then
+    /// sends the brief and the transcript to `to`. Returns the solvers who
+    /// received all of it.
+    async fn brief_solvers(
         &self,
         session: &Session,
         subject: Subject,
         reading: Option<TurnReading<'_>>,
+        to: &[Solver],
         now: i64,
-    ) -> Result<usize> {
+    ) -> Result<Vec<PublicKey>> {
         let (messages, dispute) = {
             let store = self.lock_store()?;
             (
@@ -197,10 +262,6 @@ impl<S: DmSender> Mediator<S> {
             }),
             transcript_messages: messages.len(),
         });
-        let to = recipients(
-            &self.solvers,
-            dispute.as_ref().and_then(|d| d.assigned_solver.as_deref()),
-        );
         let dispute_id = &session.dispute_id;
         let parts: Vec<(&str, String)> = std::iter::once(("brief", text))
             .chain(
@@ -209,24 +270,24 @@ impl<S: DmSender> Mediator<S> {
                     .map(|part| ("transcript", part)),
             )
             .collect();
-        self.deliver(&to, dispute_id, &parts, now).await
+        self.deliver(to, dispute_id, &parts, now).await
     }
 
-    /// Sends every part, in order, to each solver. Returns how many solvers
+    /// Sends every part, in order, to each solver. Returns the solvers who
     /// received all of them: a solver who missed a part (a transcript or
-    /// update chunk) does not count, so the whole message is retried.
+    /// update chunk) is left out, so the whole message is retried.
     async fn deliver(
         &self,
         to: &[Solver],
         dispute_id: &str,
         parts: &[(&str, String)],
         now: i64,
-    ) -> Result<usize> {
+    ) -> Result<Vec<PublicKey>> {
         if to.is_empty() {
             tracing::warn!(dispute_id, "no solvers configured; nothing sent");
-            return Ok(0);
+            return Ok(Vec::new());
         }
-        let mut complete = 0;
+        let mut complete = Vec::new();
         for solver in to {
             let mut all = true;
             for (notification, text) in parts {
@@ -249,7 +310,9 @@ impl<S: DmSender> Mediator<S> {
                     break;
                 }
             }
-            complete += usize::from(all);
+            if all {
+                complete.push(solver.pubkey);
+            }
         }
         Ok(complete)
     }
@@ -383,7 +446,11 @@ impl<S: DmSender> Mediator<S> {
             .into_iter()
             .map(|part| ("update", part))
             .collect();
-        if self.deliver(&to, &session.dispute_id, &parts, now).await? == 0 {
+        if self
+            .deliver(&to, &session.dispute_id, &parts, now)
+            .await?
+            .is_empty()
+        {
             // Nobody got it: keep the messages unseen for the next attempt.
             return Ok(0);
         }
@@ -399,22 +466,6 @@ impl<S: DmSender> Mediator<S> {
             },
         )?;
         Ok(fresh.len())
-    }
-
-    /// Marks a pending brief as delivered.
-    pub(super) fn brief_delivered(&self, session: &Session, pending: i64, now: i64) -> Result<()> {
-        let store = self.lock_store()?;
-        events::append(
-            store.conn(),
-            &events::NewEvent {
-                dispute_id: &session.dispute_id,
-                session_id: Some(&session.session_id),
-                kind: BRIEF_SENT,
-                payload: json!({ "pending": pending }),
-                now,
-            },
-        )?;
-        Ok(())
     }
 
     /// A template rendered for a party, in its language.
@@ -510,6 +561,27 @@ pub(super) fn pending_brief(
             now,
         },
     )
+}
+
+/// Appends one of a pending brief's delivery events.
+fn append_brief_event(
+    conn: &rusqlite::Connection,
+    session: &Session,
+    kind: &str,
+    payload: Value,
+    now: i64,
+) -> Result<()> {
+    events::append(
+        conn,
+        &events::NewEvent {
+            dispute_id: &session.dispute_id,
+            session_id: Some(&session.session_id),
+            kind,
+            payload,
+            now,
+        },
+    )?;
+    Ok(())
 }
 
 /// The newest message id the solvers have seen for this session.

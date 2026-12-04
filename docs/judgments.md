@@ -394,7 +394,7 @@ Timers never call Jev. They are pure functions in `src/policy/timers.rs`:
   never timed: no reply could reach it, so it is handed off as
   `opening_failed`. Each tick also resends what did not reach its
   recipient: a brief (`brief_pending`, reusing the brief already judged
-  for it), the handoff notice to each party on its own, guidance (not
+  for it, sent only to the solvers who did not get all of it), the handoff notice to each party on its own, guidance (not
   within 2 minutes of the handoff or guidance, which may still be sending
   them), a takeover's brief (its session is superseded, so it is found by
   its pending event; not within 2 minutes of the takeover), and a resolved
